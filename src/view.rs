@@ -2,7 +2,7 @@
 mod models;
 
 use crate::{
-    Frame,
+    camera,
     data::Book,
     editor::Editor,
     game::{Game, Stage},
@@ -12,8 +12,10 @@ use bevy::{light::CascadeShadowConfigBuilder, prelude::*};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, setup)
-        .add_systems(Update, (place, animate, markers).chain().after(Frame));
+    app.add_systems(Startup, setup).add_systems(
+        Update,
+        (place, animate, markers).chain().after(camera::follow),
+    );
 }
 
 fn rgb(hex: u32) -> Color {
@@ -150,10 +152,11 @@ fn place(
                 entity.insert(Actor::Enemy(foe));
                 foe += 1;
             }
-            Kind::Pine | Kind::Arch | Kind::Shrine | Kind::Guide | Kind::Pillar => {
+            Kind::Pine | Kind::Arch | Kind::Shrine | Kind::Guide | Kind::Pillar | Kind::Rock => {
                 let (width, height) = match obj.kind {
                     Kind::Pine => (1.4, 4.3),
                     Kind::Arch => (2.1, 4.),
+                    Kind::Rock => (1., 1.),
                     _ => (1., 2.5),
                 };
                 entity.insert(Occluder {
@@ -169,12 +172,14 @@ fn place(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn animate(
     game: Res<Game>,
     art: Res<Art>,
     time: Res<Time>,
     book: Res<Book>,
     mut lines: Gizmos,
+    camera: Single<&Transform, (With<Camera3d>, Without<Actor>)>,
     mut actors: Query<(
         &Actor,
         &mut Transform,
@@ -186,11 +191,18 @@ fn animate(
         Without<Actor>,
     >,
 ) {
-    // The fixed camera looks down the Z axis, 16 metres back and 22 metres up.
+    // Fade props that intersect the sightline, regardless of orbit or zoom.
+    let pivot = at(
+        game.pos,
+        game.height + if game.crouching { 0.7 } else { 1. },
+    );
+    let arm = camera.translation - pivot;
+    let span = arm.xz().length_squared().max(f32::EPSILON);
     for (prop, pose, mut material) in &mut scenery {
-        let delta = pose.translation - at(game.pos, 0.);
-        let covers =
-            delta.x.abs() < prop.width && delta.z > -0.35 && delta.z < prop.height * 16. / 22.;
+        let delta = pose.translation - pivot;
+        let t = (delta.xz().dot(arm.xz()) / span).clamp(0., 1.);
+        let covers = delta.xz().distance_squared(arm.xz() * t) < prop.width * prop.width
+            && pivot.y + arm.y * t < prop.height + 0.2;
         let target = if covers { &art.faded } else { &art.lit };
         if material.0 != *target {
             material.0 = target.clone();
@@ -200,7 +212,18 @@ fn animate(
         let (pos, facing, scale, hit, crouch) = match actor {
             Actor::Player => {
                 player_effects(&mut lines, &game);
-                let crouch = if game.hp <= 0. { 0.72 } else { game.dodge * 2. };
+                visibility.set_if_neq(if arm.length_squared() < 1.15 && game.hp > 0. {
+                    Visibility::Hidden
+                } else {
+                    Visibility::Inherited
+                });
+                let crouch = if game.hp <= 0. {
+                    0.72
+                } else if game.crouching {
+                    0.36
+                } else {
+                    game.dodge * 2.
+                };
                 (game.pos, game.facing, 1., game.hit, crouch)
             }
             Actor::Enemy(i) => {
@@ -213,13 +236,16 @@ fn animate(
                 if foe.hp <= 0. {
                     continue;
                 }
-                let left = at(foe.pos, 3.25 * foe.scale) - Vec3::X * 0.67;
-                let full = Vec3::X * 1.34;
+                let right = camera.rotation * Vec3::X;
+                let center = at(foe.pos, 2.65 * foe.scale);
+                let depth = camera.forward().dot(center - camera.translation).max(0.);
+                let full = right * (depth * 0.12).min(1.6);
+                let left = center - full * 0.5;
                 let fill = full * (foe.hp / foe.max_hp);
-                for y in [-0.06, 0., 0.06] {
-                    let start = left + Vec3::Y * y;
+                for y in [-0.002, 0., 0.002] {
+                    let start = left + camera.rotation * Vec3::Y * (y * depth);
                     lines.line(start, start + fill, rgb(0xff5752));
-                    lines.line(start + fill, start + full + Vec3::X * 0.04, rgb(0x321e2a));
+                    lines.line(start + fill, start + full + right * 0.04, rgb(0x321e2a));
                 }
                 let mut crouch = 0.;
                 if foe.windup > 0. {
@@ -236,7 +262,9 @@ fn animate(
             material.0 = target.clone();
         }
         let moving = pos != pose.translation.xz();
-        let bob = if moving {
+        let bob = if matches!(actor, Actor::Player) && game.height > 0. {
+            game.height
+        } else if moving {
             (time.elapsed_secs() * 14.).sin().abs() * 0.09
         } else {
             0.
@@ -254,17 +282,11 @@ fn player_effects(lines: &mut Gizmos, game: &Game) {
         return;
     }
     let pos = game.pos;
-    let nose = at(pos + game.facing * 0.91, 0.08);
-    let side = at(game.facing.perp() * 0.2, 0.);
-    lines.linestrip(
-        [nose - side, nose + at(game.facing * 0.17, 0.), nose + side],
-        rgb(0xffed99),
-    );
     if game.dodge > 0. {
         ring(lines, pos, 0.5 + 2. * game.dodge, rgb(0xb9faff));
     }
     if game.swing > 0. {
-        let centre = at(pos, 0.68);
+        let centre = at(pos, 0.68 + game.height);
         for (r, color) in [(2.5, 0xfff8d2), (2.4, 0xffb34e)] {
             lines.linestrip(
                 (0..=30).map(|i| {
@@ -276,7 +298,7 @@ fn player_effects(lines: &mut Gizmos, game: &Game) {
         }
     }
     if let Some((from, to, timer)) = game.beam {
-        let a = at(from, 1.2);
+        let a = at(from, 1.2 + game.height);
         let b = at(to, 1.2);
         lines.line(a, b, Color::WHITE);
         for side in [-1., 1.] {
@@ -299,23 +321,31 @@ fn ring(lines: &mut Gizmos, p: Vec2, radius: f32, color: Color) {
     );
 }
 
-fn markers(mut lines: Gizmos, map: Res<Map>, editor: Option<Res<Editor>>, game: Res<Game>) {
+fn markers(
+    mut lines: Gizmos,
+    map: Res<Map>,
+    editor: Option<Res<Editor>>,
+    game: Res<Game>,
+    camera: Single<&Transform, With<Camera3d>>,
+) {
     for o in &map.objects {
         if o.kind == Kind::Guide && game.journal.get(&o.key) != Some(&Stage::Done) {
-            let centre = at(o.pos, 3.75 * o.scale);
-            let up = Vec3::new(0., 0.59, -0.81);
+            let centre = at(o.pos, 3.35 * o.scale);
+            let size = ((centre - camera.translation).length() * 0.065).min(1.);
+            let up = camera.rotation * Vec3::Y * size;
+            let right = camera.rotation * Vec3::X * size;
             let gold = rgb(0xffdb37);
-            for x in [-0.04, 0., 0.04] {
-                let p = centre + x * Vec3::X;
+            for x in [-0.035, 0., 0.035] {
+                let p = centre + x * right;
                 lines.line(p + up * 0.32, p - up * 0.09, gold);
                 lines.line(p - up * 0.19, p - up * 0.3, gold);
             }
             lines.linestrip(
                 [
                     up * 0.52,
-                    Vec3::X * 0.37,
+                    right * 0.37,
                     -up * 0.52,
-                    -Vec3::X * 0.37,
+                    -right * 0.37,
                     up * 0.52,
                 ]
                 .map(|d| centre + d),

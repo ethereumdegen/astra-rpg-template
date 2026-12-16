@@ -83,6 +83,62 @@ fn dodge_protects_on_impact_and_death_returns_to_shrine_with_journal() {
 }
 
 #[test]
+fn strafe_and_backstep_do_not_turn_the_character_or_redirect_a_dodge() {
+    let (map, book, mut g) = sample();
+    let start = g.pos;
+    let mut input = Input {
+        movement: Vec2::X,
+        aim: Some(Vec2::NEG_Y),
+        ..default()
+    };
+    g.tick(&map, &book, input);
+    assert!(g.pos.x > start.x);
+    assert_eq!(g.facing, Vec2::NEG_Y);
+    input.movement = Vec2::ZERO;
+    input.dodge = true;
+    g.tick(&map, &book, input);
+    let after = g.pos;
+    assert!(after.y > start.y);
+    assert_eq!(g.facing, Vec2::NEG_Y);
+    input.clear_edges();
+    input.aim = Some(Vec2::X);
+    g.tick(&map, &book, input);
+    assert!(g.pos.y > after.y);
+    assert_eq!(g.pos.x, after.x);
+}
+
+#[test]
+fn sprint_spends_stamina_and_jump_requires_landing_before_repeating() {
+    let (map, book, mut g) = sample();
+    let mut input = Input {
+        movement: Vec2::NEG_Y,
+        sprint: true,
+        ..default()
+    };
+    let start = g.pos;
+    g.tick(&map, &book, input);
+    assert!(start.y - g.pos.y > book.player.speed * DT);
+    assert!(g.stamina < book.player.stamina);
+    input.crouch = true;
+    let previous = g.pos;
+    g.tick(&map, &book, input);
+    assert!(g.crouching && previous.y - g.pos.y < book.player.speed * DT);
+    let jump = Input {
+        jump: true,
+        ..default()
+    };
+    g.tick(&map, &book, jump);
+    assert!(g.height > 0. && !g.crouching);
+    let stamina = g.stamina;
+    g.tick(&map, &book, jump);
+    assert_eq!(g.stamina, stamina);
+    for _ in 0..60 {
+        g.tick(&map, &book, default());
+    }
+    assert_eq!(g.height, 0.);
+}
+
+#[test]
 fn obstacle_blocks_movement_and_targeting() {
     let (mut map, book, mut g) = sample();
     let mut rock = map

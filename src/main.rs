@@ -1,3 +1,4 @@
+mod camera;
 mod data;
 mod editor;
 mod game;
@@ -7,7 +8,7 @@ mod input;
 mod map;
 mod view;
 
-use bevy::{camera::ScalingMode, prelude::*};
+use bevy::prelude::*;
 use data::Book;
 use editor::Editor;
 use game::Game;
@@ -25,8 +26,10 @@ const HELP: &str = r#"astra-rpg-template [--editor] [--map FILE] [--check | --he
   --live DIR   Read JSONL with a rendered window; save PNGs in DIR
   --hidden     Hide the live window (still needs a display)
 
-Play: WASD/arrows move, J/K auto-aim melee/spell, mouse buttons aim manually.
-Space dodges, R heals, E talks/rests/respawns, Esc pauses. Progress lasts one run.
+Play: mouse look, wheel zoom to first person, hold middle to look around,
+RMB focus. W/S forward/back, A/D strafe, left/right arrows turn. Shift sprint,
+Ctrl crouch, Space jump, Alt dodge. LMB/J strike, 1/K cast, R heal, E interact.
+Esc pauses and releases the mouse. Progress lasts one run.
 Editor: WASD pan, wheel zoom, click at base to select, F focus, Tab clear,
 [ ] brush, P place, RMB move, arrows nudge, Q/E rotate, -/+ scale, Del delete,
 C collision, Ctrl+Z/Y undo/redo, Ctrl+S save. Esc exits. Start can be moved.
@@ -42,7 +45,9 @@ before the next command. "state" inspects, "quit" or EOF exits without saving.
 --live gameplay advances ONLY on step. --live --editor also accepts local edits.
   {"step":{"ticks":60,"input":{"movement":[0,-1],"attack":true}}}
 Ticks: 1..3600 at 60 Hz. Optional input: movement and aim are [x,z] directions;
-attack/cast hold, dodge/heal/interact trigger once. Omitted controls are idle.
+attack/cast/sprint/crouch hold, jump/dodge/heal/interact trigger once.
+Live play: {"look":{"motion":[150,-40],"wheel":1,"focus":false}} uses mouse
+deltas and wheel steps; step movement and aim remain world-space directions.
 Live only: {"wait":45} warms up rendering, {"shot":"before"} writes before.png.
 
 Wrap editor commands as {"editor":COMMAND}. Coordinates [x,z] in metres; north -Z.
@@ -116,10 +121,18 @@ fn main() -> Result<(), String> {
         focused: !hidden,
         ..default()
     };
-    let plugins = DefaultPlugins.set(WindowPlugin {
-        primary_window: Some(window),
-        ..default()
-    });
+    let assets = std::env::current_dir()
+        .map_err(|e| e.to_string())?
+        .join("assets");
+    let plugins = DefaultPlugins
+        .set(WindowPlugin {
+            primary_window: Some(window),
+            ..default()
+        })
+        .set(AssetPlugin {
+            file_path: assets.to_string_lossy().into_owned(),
+            ..default()
+        });
     if live.is_some() {
         app.add_plugins(plugins.disable::<bevy::log::LogPlugin>());
     } else {
@@ -129,9 +142,7 @@ fn main() -> Result<(), String> {
         .insert_resource(book)
         .insert_resource(game)
         .insert_resource(Time::<Fixed>::from_hz(game::HZ))
-        .add_systems(Startup, spawn_camera)
-        .add_systems(Update, follow.after(Frame))
-        .add_plugins((view::plugin, hud::plugin));
+        .add_plugins((camera::plugin, view::plugin, hud::plugin));
     if let Some(editor) = editor {
         app.insert_resource(editor)
             .init_resource::<input::Tools>()
@@ -145,35 +156,5 @@ fn main() -> Result<(), String> {
     match app.run() {
         AppExit::Success => Ok(()),
         exit => Err(format!("Client exited: {exit:?}")),
-    }
-}
-
-fn spawn_camera(mut commands: Commands) {
-    commands.spawn((
-        Camera3d::default(),
-        Projection::from(OrthographicProjection {
-            scaling_mode: ScalingMode::FixedVertical {
-                viewport_height: 1.,
-            },
-            scale: 16.,
-            ..OrthographicProjection::default_3d()
-        }),
-    ));
-}
-
-fn follow(
-    game: Res<Game>,
-    editor: Option<Res<Editor>>,
-    camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
-) {
-    let (mut transform, mut projection) = camera.into_inner();
-    let (pos, zoom) = editor
-        .as_ref()
-        .map_or((game.pos - Vec2::Y * 1.2, 15.), |e| (e.center, e.zoom));
-    let target = Vec3::new(pos.x, 0., pos.y);
-    *transform =
-        Transform::from_translation(target + Vec3::new(0., 22., 16.)).looking_at(target, Vec3::Y);
-    if let Projection::Orthographic(p) = &mut *projection {
-        p.scale = zoom;
     }
 }

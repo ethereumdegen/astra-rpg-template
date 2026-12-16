@@ -1,4 +1,5 @@
 use crate::{
+    camera::Rig,
     data::Book,
     editor::Editor,
     game::{Game, Input},
@@ -6,7 +7,11 @@ use crate::{
     map::{Kind, Map},
 };
 use KeyCode::*;
-use bevy::{input::mouse::AccumulatedMouseScroll, prelude::*};
+use bevy::{
+    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollPixelsPerLine},
+    prelude::*,
+    window::{CursorGrabMode, CursorOptions},
+};
 use serde_json::json;
 
 fn ground(window: &Window, (camera, transform): (&Camera, &GlobalTransform)) -> Option<Vec2> {
@@ -44,33 +49,56 @@ fn read(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     window: Single<&Window>,
-    camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
+    mut cursor: Single<&mut CursorOptions>,
+    motion: Res<AccumulatedMouseMotion>,
+    wheel: Res<AccumulatedMouseScroll>,
+    conversion: Res<MouseScrollPixelsPerLine>,
+    time: Res<Time>,
+    mut rig: ResMut<Rig>,
     mut input: ResMut<Input>,
-    game: Res<Game>,
     mut paused: ResMut<Paused>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    if keys.just_pressed(Escape) {
+    if !window.focused && cursor.grab_mode == CursorGrabMode::Locked {
+        paused.0 = true;
+    } else if window.focused && keys.just_pressed(Escape) {
         paused.0 = !paused.0;
     }
-    if paused.0 {
+    let active = window.focused && !paused.0;
+    let grabbing = cursor.grab_mode == CursorGrabMode::Locked;
+    if active != grabbing {
+        cursor.visible = !active;
+        cursor.grab_mode = if active {
+            CursorGrabMode::Locked
+        } else {
+            CursorGrabMode::None
+        };
+    }
+    if !active {
+        rig.focus = false;
         *input = default();
         if keys.just_pressed(KeyQ) {
             exit.write(AppExit::Success);
         }
         return;
     }
-    input.movement = axes(&keys, false) + axes(&keys, true);
-    let left = mouse.pressed(MouseButton::Left);
-    let right = mouse.pressed(MouseButton::Right);
-    input.aim = if left || right {
-        ground(&window, *camera).map(|p| p - game.pos)
-    } else {
-        None
-    };
-    input.attack |= left || keys.pressed(KeyJ);
-    input.cast |= right || keys.pressed(KeyK);
-    input.dodge |= keys.just_pressed(Space);
+    let arrows = axes(&keys, true);
+    rig.focus = mouse.pressed(MouseButton::Right);
+    rig.steer(
+        if grabbing { motion.delta } else { Vec2::ZERO },
+        arrows.x,
+        wheel.to_lines(&conversion).delta.y,
+        mouse.pressed(MouseButton::Middle),
+        time.delta_secs(),
+    );
+    input.movement = rig.movement(axes(&keys, false) + Vec2::Y * arrows.y);
+    input.aim = Some(rig.forward());
+    input.attack |= mouse.pressed(MouseButton::Left) || keys.pressed(KeyJ);
+    input.cast |= keys.any_pressed([Digit1, KeyK]);
+    input.sprint = keys.any_pressed([ShiftLeft, ShiftRight]);
+    input.crouch = keys.any_pressed([ControlLeft, ControlRight]);
+    input.jump |= keys.just_pressed(Space);
+    input.dodge |= keys.any_just_pressed([AltLeft, AltRight]);
     input.heal |= keys.just_pressed(KeyR);
     input.interact |= keys.just_pressed(KeyE);
 }
@@ -88,6 +116,52 @@ fn step(
         input.attack = false;
         input.cast = false;
     }
+}
+
+#[cfg(test)]
+#[test]
+fn turning_strafing_and_losing_focus_use_the_same_input_frame() {
+    let mut app = App::new();
+    app.init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<AccumulatedMouseMotion>()
+        .init_resource::<AccumulatedMouseScroll>()
+        .init_resource::<MouseScrollPixelsPerLine>()
+        .init_resource::<Time>()
+        .init_resource::<Paused>()
+        .init_resource::<Input>()
+        .insert_resource(Rig::new(Vec2::NEG_Y))
+        .add_systems(Update, read);
+    let window = app
+        .world_mut()
+        .spawn((
+            Window {
+                focused: true,
+                ..default()
+            },
+            CursorOptions::default(),
+        ))
+        .id();
+    app.update();
+    let world = app.world_mut();
+    assert_eq!(
+        world.get::<CursorOptions>(window).unwrap().grab_mode,
+        CursorGrabMode::Locked
+    );
+    world.resource_mut::<AccumulatedMouseMotion>().delta.x = std::f32::consts::FRAC_PI_2 / 0.0025;
+    world.resource_mut::<ButtonInput<KeyCode>>().press(KeyD);
+    app.update();
+    let input = app.world().resource::<Input>();
+    assert!(input.aim.unwrap().abs_diff_eq(Vec2::X, 0.001));
+    assert!(input.movement.abs_diff_eq(Vec2::Y, 0.001));
+    app.world_mut().get_mut::<Window>(window).unwrap().focused = false;
+    app.update();
+    assert!(app.world().resource::<Paused>().0);
+    assert_eq!(app.world().resource::<Input>().movement, Vec2::ZERO);
+    assert_eq!(
+        app.world().get::<CursorOptions>(window).unwrap().grab_mode,
+        CursorGrabMode::None
+    );
 }
 
 #[derive(Resource, Default)]

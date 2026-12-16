@@ -1,5 +1,6 @@
 //! One JSON value per line, one response per command. Rendering is optional.
 use crate::{
+    camera::Rig,
     data::Book,
     editor::Editor,
     game::{Game, Input},
@@ -26,6 +27,14 @@ enum Request {
         ticks: u32,
         #[serde(default)]
         input: Input,
+    },
+    Look {
+        #[serde(default)]
+        motion: Vec2,
+        #[serde(default)]
+        wheel: f32,
+        #[serde(default)]
+        focus: bool,
     },
     Shot(String),
     Wait(u32),
@@ -70,6 +79,7 @@ fn execute(
             }
             Ok(json!(game))
         }
+        Request::Look { .. } => Err("Camera control requires --live gameplay".into()),
         Request::Shot(_) | Request::Wait(_) => {
             Err("Captures and frame waits require --live DIR".into())
         }
@@ -133,8 +143,10 @@ pub fn install(app: &mut App, directory: PathBuf) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn drive(
     mut pipe: ResMut<Pipe>,
+    mut rig: ResMut<Rig>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
     mut map: ResMut<Map>,
@@ -164,6 +176,19 @@ fn drive(
     match parse(&line) {
         Ok(Request::Wait(n)) if (1..=3600).contains(&n) => pipe.wait = n,
         Ok(Request::Wait(_)) => reply(Err("Expected 1..3600 frames".into())),
+        Ok(Request::Look {
+            motion,
+            wheel,
+            focus,
+        }) if editor.is_none() => {
+            if !motion.is_finite() || !wheel.is_finite() {
+                reply(Err("Expected finite camera input".into()));
+                return;
+            }
+            rig.focus = focus;
+            rig.steer(motion, 0., wheel, false, 0.);
+            reply(Ok(json!({"forward":rig.forward()})));
+        }
         Ok(Request::Shot(name)) => {
             if name.is_empty()
                 || name.len() > 100

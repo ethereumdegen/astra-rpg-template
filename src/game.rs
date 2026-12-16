@@ -21,6 +21,9 @@ pub struct Input {
     pub attack: bool,
     pub cast: bool,
     pub dodge: bool,
+    pub sprint: bool,
+    pub crouch: bool,
+    pub jump: bool,
     pub heal: bool,
     pub interact: bool,
 }
@@ -28,6 +31,7 @@ pub struct Input {
 impl Input {
     pub fn clear_edges(&mut self) {
         self.dodge = false;
+        self.jump = false;
         self.heal = false;
         self.interact = false;
     }
@@ -59,6 +63,10 @@ pub struct Game {
     pub facing: Vec2,
     pub hp: f32,
     pub stamina: f32,
+    pub height: f32,
+    pub crouching: bool,
+    vertical_speed: f32,
+    dodge_dir: Vec2,
     pub foes: Vec<Foe>,
     pub swing: f32,
     pub dodge: f32,
@@ -135,6 +143,10 @@ impl Game {
             checkpoint: start.pos,
             hp: p.health,
             stamina: p.stamina,
+            height: 0.,
+            vertical_speed: 0.,
+            crouching: false,
+            dodge_dir: Vec2::ZERO,
             foes: spawns(map, book),
             swing: 0.,
             dodge: 0.,
@@ -179,6 +191,9 @@ impl Game {
         self.pos = self.checkpoint;
         self.hp = p.health;
         self.stamina = p.stamina;
+        self.height = 0.;
+        self.vertical_speed = 0.;
+        self.crouching = false;
         self.foes = spawns(map, book);
         self.inventory
             .entry(p.consumable.clone())
@@ -227,7 +242,7 @@ impl Game {
         let p = &book.player;
         let spell = &book.spells[&p.spell];
         let range = if cast { spell.range } else { 2.5 };
-        // Keyboard locks to the nearest visible foe. Pointer input respects the aimed arc.
+        // An explicit aim locks the attack cone to the character's heading.
         let target = self
             .foes
             .iter()
@@ -248,7 +263,7 @@ impl Game {
             })
             .map(|(i, _)| i);
         if let Some(i) = target
-            && (cast || aim.is_none())
+            && aim.is_none()
         {
             self.facing = (self.foes[i].pos - self.pos)
                 .try_normalize()
@@ -371,6 +386,11 @@ impl Game {
             self.stamina = (self.stamina + 30. * DT).min(p.stamina);
         }
         let dir = input.movement.clamp_length_max(1.);
+        let aim = input.aim.and_then(Vec2::try_normalize);
+        if self.swing == 0. {
+            self.facing = aim.or_else(|| dir.try_normalize()).unwrap_or(self.facing);
+        }
+        self.crouching = input.crouch && self.height == 0. && self.dodge == 0.;
         if self.dodge == 0. {
             if input.interact {
                 self.interact(map, book);
@@ -384,14 +404,16 @@ impl Game {
                 self.hp = (self.hp + n).min(p.health);
                 self.say(format!("Used {}", book.items[&p.consumable].name));
             }
-            let aim = input.aim.and_then(Vec2::try_normalize);
-            if self.swing == 0. {
-                self.facing = aim.or_else(|| dir.try_normalize()).unwrap_or(self.facing);
-            }
-            if input.dodge && self.stamina >= p.dodge_cost && self.swing == 0. {
-                self.facing = dir.try_normalize().unwrap_or(self.facing);
+            if input.dodge && self.stamina >= p.dodge_cost && self.swing == 0. && self.height == 0.
+            {
+                self.dodge_dir = dir.try_normalize().unwrap_or(-self.facing);
+                self.crouching = false;
                 self.spend(p.dodge_cost);
                 self.dodge = 0.25;
+            } else if input.jump && self.height == 0. && self.stamina >= 10. {
+                self.crouching = false;
+                self.spend(10.);
+                self.vertical_speed = 5.;
             } else if self.recovery == 0. {
                 if input.cast && self.cooldown == 0. && self.stamina >= book.spells[&p.spell].cost {
                     self.strike(map, book, aim, true);
@@ -400,10 +422,22 @@ impl Game {
                 }
             }
         }
+        if self.height > 0. || self.vertical_speed > 0. {
+            self.vertical_speed -= 13. * DT;
+            self.height = (self.height + self.vertical_speed * DT).max(0.);
+            if self.height == 0. {
+                self.vertical_speed = 0.;
+            }
+        }
         let velocity = if self.dodge > 0. {
-            self.facing * 13.
+            self.dodge_dir * 13.
         } else if self.swing > 0. {
             dir * p.speed * 0.35
+        } else if self.crouching {
+            dir * p.speed * 0.5
+        } else if input.sprint && dir != Vec2::ZERO && self.stamina >= 1. {
+            self.spend(14. * DT);
+            dir * p.speed * 1.6
         } else {
             dir * p.speed
         };
