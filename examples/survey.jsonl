@@ -1,0 +1,10 @@
+{"editor":"catalogue"}
+{"editor":{"find":"gate"}}
+{"editor":{"focus":"gate"}}
+{"editor":{"collision":true}}
+{"editor":{"probe":[0,-8.8]}}
+{"editor":{"batch":[{"place":{"id":"trial","kind":"Pine","pos":[2.5,-10]}},{"scale":1.2},{"rotate":0.3}]}}
+{"editor":{"probe":[2.5,-10]}}
+{"editor":"undo"}
+{"editor":{"probe":[2.5,-10]}}
+"quit"

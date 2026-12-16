@@ -1,0 +1,5 @@
+(
+    health: 100.0, stamina: 100.0, speed: 5.0,
+    melee_damage: 26.0, swing_cost: 22.0, dodge_cost: 26.0,
+    spell: "pulse", consumable: "tea", charges: 2,
+)

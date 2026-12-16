@@ -1,0 +1,7 @@
+{"step":{"ticks":1,"input":{"interact":true}}}
+{"step":{"ticks":70,"input":{"movement":[0,-1]}}}
+{"step":{"ticks":40,"input":{"movement":[0,-1],"cast":true}}}
+{"step":{"ticks":90,"input":{"attack":true}}}
+{"step":{"ticks":110,"input":{"movement":[0,1]}}}
+{"step":{"ticks":1,"input":{"interact":true}}}
+"quit"

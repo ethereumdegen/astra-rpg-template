@@ -1,0 +1,5 @@
+(
+    name: "Stone keeper", health: 105.0, damage: 30.0,
+    speed: 2.5, aggro: 8.0, reach: 2.3, windup: 0.8, recovery: 1.25,
+    loot: "bell",
+)

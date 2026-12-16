@@ -1,0 +1,7 @@
+(
+    title: "The lost bell",
+    guide: "Courier",
+    request: "Bring me the bell from the stone keeper at the north arch.",
+    required: "bell", reward: "sash",
+    thanks: "The route is open again. Take my sash!",
+)
