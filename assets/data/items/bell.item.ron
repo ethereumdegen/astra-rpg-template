@@ -1,1 +1,4 @@
-(name: "Brass bell", effect: Material)
+(
+    name: "Brass bell", effect: Material, icon: "bell",
+    description: "A tiny chime engraved with a winding road. Bring it back to the Courier.",
+)

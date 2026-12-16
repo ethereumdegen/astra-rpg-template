@@ -1,9 +1,12 @@
-//! One flat-shaded, vertex-painted mesh per object kind. Positions are in metres,
-//! measured from the centre of the footprint; local +Z is forward.
+//! Flat-shaded, vertex-painted meshes. Positions are in metres from the centre
+//! of the footprint (or the joint for animated parts); local +Z is forward.
 use bevy::{asset::RenderAssetUsages, prelude::*, render::render_resource::PrimitiveTopology};
 use std::f32::consts::{PI, TAU};
 
-use super::rgb;
+use super::{
+    motion::{BONES, Bone, pivot},
+    rgb,
+};
 use crate::map::Kind;
 
 #[derive(Default)]
@@ -99,7 +102,18 @@ const RED: u32 = 0xeb3730;
 pub(super) fn model(kind: Kind) -> Mesh {
     let mut m = Model::default();
     match kind {
-        Kind::Start | Kind::Guide => traveller(&mut m, kind == Kind::Guide),
+        Kind::Start => {
+            // Bake the same joint-local shapes into a single rest pose for the editor.
+            for bone in BONES {
+                let start = m.points.len();
+                hero(&mut m, bone);
+                let offset = pivot(bone);
+                for p in &mut m.points[start..] {
+                    *p = (Vec3::from(*p) + offset).to_array();
+                }
+            }
+        }
+        Kind::Guide => guide(&mut m),
         Kind::Enemy => sentinel(&mut m),
         Kind::Pine => {
             m.form(0x6b4333, [0., 0., 0.], [0.61, 2.2, 0.61], 7, CLOAK);
@@ -212,46 +226,146 @@ fn pier(m: &mut Model, x: f32) {
     m.form(SLATE, [x, 1.14, 0.], [0.84, 0.11, 0.84], 8, STRAIGHT);
 }
 
-fn traveller(m: &mut Model, guide: bool) {
-    let cloth = if guide { 0x266e68 } else { 0x2858c1 };
+fn guide(m: &mut Model) {
     for x in [-0.2, 0.2] {
         m.stone(INK, [x, 0., 0.06], [0.28, 0.33, 0.44]);
     }
     m.form(GOLD, [0., 0.22, -0.1], [1.02, 0.12, 0.98], 9, STRAIGHT);
-    m.form(cloth, [0., 0.32, -0.1], [1.04, 0.81, 0.99], 9, CLOAK);
-    m.stone(
-        if guide { IVORY } else { 0xf34c2d },
-        [0., 0.89, 0.],
-        [1.06, 0.38, 0.99],
-    );
-    m.stone(
-        if guide { IVORY } else { 0x347cea },
-        [0., 1.14, -0.04],
-        [0.96, 0.92, 0.98],
-    );
+    m.form(0x266e68, [0., 0.32, -0.1], [1.04, 0.81, 0.99], 9, CLOAK);
+    m.stone(IVORY, [0., 0.89, 0.], [1.06, 0.38, 0.99]);
+    m.stone(IVORY, [0., 1.14, -0.04], [0.96, 0.92, 0.98]);
     m.stone(INK, [0., 1.26, 0.32], [0.72, 0.58, 0.44]);
     for x in [-0.14, 0.14] {
         m.block(IVORY, [x, 1.49, 0.54], [0.078, 0.15, 0.06]);
     }
-    if guide {
-        m.form(0x914329, [0., 1.84, 0.], [1.45, 0.15, 1.44], 10, STRAIGHT);
-        m.form(0xd68036, [0., 1.96, 0.], [0.89, 0.55, 0.89], 8, CLOAK);
-        m.form(GOLD, [0., 1.99, 0.], [0.92, 0.1, 0.92], 8, STRAIGHT);
-        m.block(0x593527, [-0.67, 0., 0.25], [0.09, 1.61, 0.09]);
-        m.stone(GOLD, [-0.67, 1.55, 0.25], [0.3, 0.29, 0.3]);
-    } else {
-        m.block(0xf34c2d, [0.2, 0.47, -0.51], [0.25, 0.67, 0.16]);
-        m.form(GOLD, [0., 1.88, -0.18], [0.27, 0.44, 0.38], 5, SPIRE);
-        m.block(0x71352d, [-0.53, 0.5, 0.16], [0.09, 0.47, 0.1]);
-        m.block(GOLD, [-0.53, 0.9, 0.16], [0.36, 0.11, 0.19]);
-        m.form(
-            0xc8f4fc,
-            [-0.53, 1., 0.16],
-            [0.18, 0.86, 0.12],
-            4,
-            &[(0., 1.), (0.76, 1.), (1., 0.)],
-        );
+    m.form(0x914329, [0., 1.84, 0.], [1.45, 0.15, 1.44], 10, STRAIGHT);
+    m.form(0xd68036, [0., 1.96, 0.], [0.89, 0.55, 0.89], 8, CLOAK);
+    m.form(GOLD, [0., 1.99, 0.], [0.92, 0.1, 0.92], 8, STRAIGHT);
+    m.block(0x593527, [-0.67, 0., 0.25], [0.09, 1.61, 0.09]);
+    m.stone(GOLD, [-0.67, 1.55, 0.25], [0.3, 0.29, 0.3]);
+}
+
+pub(super) fn part(bone: Bone) -> Mesh {
+    let mut m = Model::default();
+    hero(&mut m, bone);
+    m.finish()
+}
+
+const BLUE: u32 = 0x347cea;
+const INDIGO: u32 = 0x244ab1;
+const LEATHER: u32 = 0x71352d;
+const SCARLET: u32 = 0xff492d;
+
+fn hero(m: &mut Model, bone: Bone) {
+    match bone {
+        Bone::Hips => {
+            // Flared coat skirts overlap the thighs; the belt hides the waist joint.
+            m.form(INDIGO, [0., -0.24, -0.04], [0.88, 0.34, 0.76], 8, CLOAK);
+            m.form(GOLD, [0., -0.23, -0.04], [0.89, 0.05, 0.77], 8, STRAIGHT);
+            m.form(LEATHER, [0., -0.035, 0.], [0.78, 0.14, 0.68], 8, STRAIGHT);
+            m.block(GOLD, [0., -0.04, 0.34], [0.2, 0.15, 0.07]);
+            m.block(INK, [0., 0., 0.38], [0.1, 0.07, 0.025]);
+        }
+        Bone::Spine => {
+            m.form(
+                BLUE,
+                [0., -0.09, 0.],
+                [0.86, 0.52, 0.7],
+                8,
+                &[(0., 0.74), (0.75, 1.), (1., 0.72)],
+            );
+            m.form(INDIGO, [0., 0.19, -0.045], [1.01, 0.28, 0.83], 8, CLOAK);
+            m.form(GOLD, [0., 0.18, -0.045], [1.02, 0.04, 0.84], 8, STRAIGHT);
+            m.stone(RED, [0., 0.25, 0.], [0.94, 0.24, 0.91]);
+            m.stone(SCARLET, [0., 0.34, 0.02], [0.99, 0.19, 0.96]);
+            m.form(GOLD, [0., 0.17, 0.42], [0.16, 0.21, 0.1], 4, GEM);
+        }
+        Bone::Head => {
+            m.stone(BLUE, [0., -0.1, -0.04], [0.96, 0.9, 0.98]);
+            m.stone(INDIGO, [0., -0.035, 0.3], [0.81, 0.67, 0.43]);
+            m.stone(INK, [0., 0., 0.34], [0.72, 0.58, 0.44]);
+            for x in [-0.14, 0.14] {
+                m.block(IVORY, [x, 0.23, 0.56], [0.078, 0.15, 0.06]);
+            }
+            // A swept crest and a diamond on the hood read from the chase camera.
+            m.form(GOLD, [0., 0.62, -0.18], [0.27, 0.44, 0.38], 5, SPIRE);
+            m.form(GOLD, [0., 0.22, -0.5], [0.23, 0.3, 0.16], 4, GEM);
+            m.form(IVORY, [0., 0.29, -0.56], [0.11, 0.16, 0.08], 4, GEM);
+        }
+        Bone::LeftLeg | Bone::RightLeg => {
+            m.stone(INK, [0., -0.44, 0.], [0.3, 0.54, 0.34]);
+            m.form(LEATHER, [0., -0.57, 0.], [0.31, 0.28, 0.35], 8, STRAIGHT);
+            m.form(GOLD, [0., -0.36, 0.], [0.33, 0.055, 0.37], 8, STRAIGHT);
+            m.stone(LEATHER, [0., -0.62, 0.08], [0.34, 0.22, 0.48]);
+            m.form(INK, [0., -0.64, 0.08], [0.34, 0.07, 0.49], 8, STRAIGHT);
+        }
+        Bone::SwordArm | Bone::FreeArm => {
+            // Round sleeves straddle the pivot to stay seated as the arm swings.
+            m.stone(BLUE, [0., -0.23, 0.], [0.37, 0.37, 0.41]);
+            m.form(GOLD, [0., -0.21, 0.], [0.35, 0.06, 0.39], 8, STRAIGHT);
+            m.stone(INDIGO, [0., -0.42, 0.06], [0.27, 0.29, 0.31]);
+            m.form(LEATHER, [0., -0.45, 0.12], [0.28, 0.14, 0.32], 8, STRAIGHT);
+            m.stone(INK, [0., -0.59, 0.18], [0.28, 0.25, 0.3]);
+            if bone == Bone::SwordArm {
+                sword(m);
+            }
+        }
+        Bone::Scarf => {
+            m.stone(RED, [0., -0.1, -0.035], [0.33, 0.22, 0.28]);
+            // Two uneven tails spread from the knot, clear of the coat hem.
+            for (side, length) in [(-1., 0.58), (1., 0.8)] {
+                let start = m.points.len();
+                m.block(
+                    if side < 0. { RED } else { SCARLET },
+                    [0., -length, 0.],
+                    [0.21, length, 0.085],
+                );
+                m.block(GOLD, [0., -length + 0.08, 0.], [0.22, 0.05, 0.095]);
+                for [x, y, z] in &mut m.points[start..] {
+                    *y += side * *x * 0.45;
+                    *x += side * (0.066 - *y * 0.22);
+                    *z += *y * 0.25;
+                }
+            }
+        }
     }
+}
+
+fn sword(m: &mut Model) {
+    // Build upright, then tilt the entire silhouette around the gloved hand.
+    let start = m.points.len();
+    m.block(LEATHER, [0., -0.19, 0.], [0.1, 0.42, 0.1]);
+    m.stone(GOLD, [0., -0.24, 0.], [0.16, 0.13, 0.16]);
+    m.block(GOLD, [0., 0.17, 0.], [0.44, 0.1, 0.15]);
+    m.form(
+        0xc8f4fc,
+        [0., 0.26, 0.],
+        [0.2, 0.93, 0.1],
+        6,
+        &[(0., 0.8), (0.1, 1.), (0.78, 0.83), (1., 0.)],
+    );
+    let tilt = Quat::from_rotation_x(1.28);
+    for p in &mut m.points[start..] {
+        *p = (tilt * Vec3::from(*p) + Vec3::new(0., -0.46, 0.18)).to_array();
+    }
+}
+
+// Optional equipment, in the same local coordinates as the hips.
+pub(super) fn sash() -> Mesh {
+    let mut m = Model::default();
+    m.form(GOLD, [0., -0.1, -0.01], [0.85, 0.115, 0.76], 8, STRAIGHT);
+    for [x, y, _] in &mut m.points {
+        *y += *x * 0.23;
+    }
+    m.form(
+        GOLD,
+        [-0.32, -0.45, -0.25],
+        [0.19, 0.41, 0.13],
+        4,
+        &[(0., 0.), (0.19, 1.), (1., 0.72)],
+    );
+    m.form(0x40f4ed, [-0.32, -0.22, -0.31], [0.14, 0.19, 0.1], 4, GEM);
+    m.finish()
 }
 
 fn sentinel(m: &mut Model) {

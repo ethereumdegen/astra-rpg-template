@@ -66,7 +66,11 @@ pub struct Game {
     pub height: f32,
     pub crouching: bool,
     vertical_speed: f32,
-    dodge_dir: Vec2,
+    pub dodge_dir: Vec2,
+    pub velocity: Vec2,
+    pub elapsed: f32,
+    pub stride: f32,
+    pub drink: f32,
     pub foes: Vec<Foe>,
     pub swing: f32,
     pub dodge: f32,
@@ -74,6 +78,7 @@ pub struct Game {
     pub beam: Option<(Vec2, Vec2, f32)>,
     pub cooldown: f32,
     pub inventory: BTreeMap<String, u32>,
+    pub equipped: Option<String>,
     pub journal: BTreeMap<String, Stage>,
     pub notice: String,
     checkpoint: Vec2,
@@ -147,6 +152,10 @@ impl Game {
             vertical_speed: 0.,
             crouching: false,
             dodge_dir: Vec2::ZERO,
+            velocity: Vec2::ZERO,
+            elapsed: 0.,
+            stride: 0.,
+            drink: 0.,
             foes: spawns(map, book),
             swing: 0.,
             dodge: 0.,
@@ -158,12 +167,75 @@ impl Game {
             message_time: 0.,
             notice: String::new(),
             journal: default(),
-            inventory: BTreeMap::from([(p.consumable.clone(), p.charges)]),
+            inventory: {
+                let mut items = p.supplies.clone();
+                items.insert(p.consumable.clone(), p.charges);
+                items
+            },
+            equipped: None,
         }
     }
 
     pub fn count(&self, id: &str) -> u32 {
         self.inventory.get(id).copied().unwrap_or(0)
+    }
+
+    pub fn carried(&self) -> impl Iterator<Item = (&str, u32)> {
+        self.inventory
+            .iter()
+            .filter(|(_, n)| **n > 0)
+            .map(|(id, n)| (id.as_str(), *n))
+    }
+
+    pub fn damage(&self, book: &Book) -> f32 {
+        let bonus = match &self.equipped {
+            Some(id) => match book.items[id].effect {
+                Effect::Strength(value) => value,
+                _ => 0.,
+            },
+            None => 0.,
+        };
+        book.player.melee_damage + bonus
+    }
+
+    fn consume(&mut self, id: &str) {
+        let n = self.inventory.get_mut(id).unwrap();
+        *n -= 1;
+        if *n == 0 && self.equipped.as_deref() == Some(id) {
+            self.equipped = None;
+        }
+    }
+
+    pub fn item_action(&self, book: &Book, id: &str) -> Result<&'static str, &'static str> {
+        if self.hp <= 0. || self.count(id) == 0 {
+            return Err("Item unavailable");
+        }
+        match book.items[id].effect {
+            Effect::Material => Err("Quest item"),
+            Effect::Heal(_) if self.dodge > 0. => Err("Dodging"),
+            Effect::Heal(_) if self.hp >= book.player.health => Err("Full health"),
+            Effect::Heal(_) => Ok("Drink"),
+            Effect::Strength(_) if self.equipped.as_deref() == Some(id) => Ok("Unequip"),
+            Effect::Strength(_) => Ok("Equip"),
+        }
+    }
+
+    pub fn use_item(&mut self, book: &Book, id: &str) -> Result<(), &'static str> {
+        self.item_action(book, id)?;
+        let item = &book.items[id];
+        match item.effect {
+            Effect::Material => unreachable!(),
+            Effect::Heal(amount) => {
+                self.consume(id);
+                self.hp = (self.hp + amount).min(book.player.health);
+                self.drink = 0.55;
+                self.say(format!("Used {}", item.name));
+            }
+            Effect::Strength(_) => {
+                self.equipped = (self.equipped.as_deref() != Some(id)).then(|| id.to_owned());
+            }
+        }
+        Ok(())
     }
 
     pub fn nearby<'a>(&self, map: &'a Map) -> Option<&'a Object> {
@@ -201,6 +273,9 @@ impl Game {
             .or_insert(p.charges);
         self.swing = 0.;
         self.hit = 0.;
+        self.drink = 0.;
+        self.velocity = Vec2::ZERO;
+        self.stride = 0.;
         self.dodge = 0.;
         self.cooldown = 0.;
         self.beam = None;
@@ -223,8 +298,13 @@ impl Game {
                 self.say(format!("Accepted   /   {}", q.title));
             }
             Some(Stage::Active) if self.count(&q.required) > 0 => {
-                *self.inventory.get_mut(&q.required).unwrap() -= 1;
+                self.consume(&q.required);
                 *self.inventory.entry(q.reward.clone()).or_default() += 1;
+                if self.equipped.is_none()
+                    && matches!(book.items[&q.reward].effect, Effect::Strength(_))
+                {
+                    self.equipped = Some(q.reward.clone());
+                }
                 self.journal.insert(obj.key.clone(), Stage::Done);
                 self.say(format!("{}  + {}", q.thanks, book.items[&q.reward].name));
             }
@@ -282,15 +362,7 @@ impl Game {
             self.spend(p.swing_cost);
             self.swing = 0.28;
             self.recovery = 0.48;
-            p.melee_damage
-                + self
-                    .inventory
-                    .iter()
-                    .map(|(id, n)| match book.items[id].effect {
-                        Effect::Strength(v) => v * (*n as f32),
-                        _ => 0.,
-                    })
-                    .sum::<f32>()
+            self.damage(book)
         };
         for (i, f) in self.foes.iter_mut().enumerate() {
             let delta = f.pos - self.pos;
@@ -361,7 +433,9 @@ impl Game {
             }
             return;
         }
+        self.elapsed += DT;
         for t in [
+            &mut self.drink,
             &mut self.hit,
             &mut self.swing,
             &mut self.dodge,
@@ -395,14 +469,8 @@ impl Game {
             if input.interact {
                 self.interact(map, book);
             }
-            if input.heal
-                && self.hp < p.health
-                && self.count(&p.consumable) > 0
-                && let Effect::Heal(n) = book.items[&p.consumable].effect
-            {
-                *self.inventory.get_mut(&p.consumable).unwrap() -= 1;
-                self.hp = (self.hp + n).min(p.health);
-                self.say(format!("Used {}", book.items[&p.consumable].name));
+            if input.heal {
+                let _ = self.use_item(book, &p.consumable);
             }
             if input.dodge && self.stamina >= p.dodge_cost && self.swing == 0. && self.height == 0.
             {
@@ -441,7 +509,13 @@ impl Game {
         } else {
             dir * p.speed
         };
+        let before = self.pos;
         slide(map, &mut self.pos, velocity * DT);
+        let delta = self.pos - before;
+        self.velocity = delta / DT;
+        if self.dodge == 0. && self.height == 0. {
+            self.stride = (self.stride + delta.length() * 2.8) % std::f32::consts::TAU;
+        }
         self.monsters(map, book);
     }
 }

@@ -1,0 +1,4 @@
+(
+    name: "Trail wrap", effect: Strength(4.0), icon: "wrap",
+    description: "A length of woven linen with a sturdy buckle. Cinch it tight before a fight.",
+)

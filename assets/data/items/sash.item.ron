@@ -1,1 +1,4 @@
-(name: "Courier sash", effect: Strength(12.0))
+(
+    name: "Courier sash", effect: Strength(12.0), icon: "sash",
+    description: "A roadwarden's knot with a clasp of beaten gold. A gift for returning the bell.",
+)

@@ -1,1 +1,4 @@
-(name: "Hill tea", effect: Heal(45.0))
+(
+    name: "Hill tea", effect: Heal(45.0), icon: "tea",
+    description: "Brewed from the red leaves of the pass. Rest at a shrine to refill your flask.",
+)

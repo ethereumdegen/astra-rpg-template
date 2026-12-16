@@ -1,5 +1,6 @@
 //! Rendering is a projection of the map and game, never a source of simulation state.
 mod models;
+mod motion;
 
 use crate::{
     camera,
@@ -14,7 +15,9 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, setup).add_systems(
         Update,
-        (place, animate, markers).chain().after(camera::follow),
+        (place, animate, animate_hero, markers)
+            .chain()
+            .after(camera::follow),
     );
 }
 
@@ -35,10 +38,16 @@ struct Art {
 }
 
 #[derive(Component)]
-enum Actor {
-    Player,
-    Enemy(usize),
-}
+struct Enemy(usize);
+
+#[derive(Component)]
+struct Hero;
+
+#[derive(Component)]
+struct Joint(motion::Bone);
+
+#[derive(Component)]
+struct Sash;
 
 #[derive(Component)]
 struct Occluder {
@@ -49,6 +58,7 @@ struct Occluder {
 fn setup(
     mut commands: Commands,
     map: Res<Map>,
+    editor: Option<Res<Editor>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut config: ResMut<GizmoConfigStore>,
@@ -86,9 +96,34 @@ fn setup(
         Mesh3d(meshes.add(models::ground(map.half_size))),
         MeshMaterial3d(lit.clone()),
     ));
+    if editor.is_none() {
+        let root = commands
+            .spawn((Hero, Transform::default(), Visibility::Inherited))
+            .id();
+        // BONES is in parent-first order. The same hierarchy supplies the bind offsets.
+        let mut joints = [root; motion::BONES.len()];
+        for bone in motion::BONES {
+            let owner = motion::parent(bone).map_or(root, |p| joints[p as usize]);
+            joints[bone as usize] = commands
+                .spawn((
+                    Joint(bone),
+                    ChildOf(owner),
+                    Mesh3d(meshes.add(models::part(bone))),
+                    MeshMaterial3d(lit.clone()),
+                ))
+                .id();
+        }
+        commands.spawn((
+            Sash,
+            ChildOf(joints[motion::Bone::Hips as usize]),
+            Mesh3d(meshes.add(models::sash())),
+            MeshMaterial3d(lit.clone()),
+        ));
+    }
     commands.insert_resource(Art {
         meshes: Kind::ALL
             .into_iter()
+            .filter(|&kind| editor.is_some() || kind != Kind::Start)
             .map(|k| (k, meshes.add(models::model(k))))
             .collect(),
         lit,
@@ -117,7 +152,13 @@ fn place(
         return;
     }
     let mut foe = 0;
-    for (index, obj) in map.objects.iter().enumerate() {
+    let objects = map
+        .objects
+        .iter()
+        .filter(|o| editor.is_some() || o.kind != Kind::Start);
+    let mut count = 0;
+    for (index, obj) in objects.enumerate() {
+        count += 1;
         let transform = Transform::from_translation(at(obj.pos, 0.))
             .with_rotation(Quat::from_rotation_y(obj.yaw))
             .with_scale(Vec3::splat(obj.scale));
@@ -145,11 +186,8 @@ fn place(
             continue;
         }
         match obj.kind {
-            Kind::Start => {
-                entity.insert(Actor::Player);
-            }
             Kind::Enemy => {
-                entity.insert(Actor::Enemy(foe));
+                entity.insert(Enemy(foe));
                 foe += 1;
             }
             Kind::Pine | Kind::Arch | Kind::Shrine | Kind::Guide | Kind::Pillar | Kind::Rock => {
@@ -167,28 +205,73 @@ fn place(
             _ => {}
         }
     }
-    while slots.len() > map.objects.len() {
+    while slots.len() > count {
         commands.entity(slots.pop().unwrap()).despawn();
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+type HeroCamera = (With<Camera3d>, Without<Hero>, Without<Joint>);
+
+fn animate_hero(
+    game: Res<Game>,
+    art: Res<Art>,
+    camera: Single<&Transform, HeroCamera>,
+    mut hero: Single<(&mut Transform, &mut Visibility), With<Hero>>,
+    mut joints: Query<
+        (
+            &Joint,
+            &mut Transform,
+            &mut MeshMaterial3d<StandardMaterial>,
+        ),
+        Without<Hero>,
+    >,
+    mut sash: Single<&mut Visibility, (With<Sash>, Without<Hero>)>,
+    mut lines: Gizmos,
+) {
+    player_effects(&mut lines, &game);
+    let root = at(game.pos, game.height);
+    let pivot = root + Vec3::Y * if game.crouching { 0.7 } else { 1. };
+    hero.0.set_if_neq(
+        Transform::from_translation(root)
+            .with_rotation(Quat::from_rotation_y(game.facing.x.atan2(game.facing.y))),
+    );
+    hero.1.set_if_neq(
+        if camera.translation.distance_squared(pivot) < 1.15 && game.hp > 0. {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        },
+    );
+    sash.set_if_neq(if game.equipped.is_some() {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+    let pose = motion::pose(&game);
+    let target = if game.hit > 0. { &art.flash } else { &art.lit };
+    for (Joint(bone), mut transform, mut material) in &mut joints {
+        transform.set_if_neq(pose[*bone as usize]);
+        if material.0 != *target {
+            material.0 = target.clone();
+        }
+    }
+}
+
 fn animate(
     game: Res<Game>,
     art: Res<Art>,
-    time: Res<Time>,
     book: Res<Book>,
     mut lines: Gizmos,
-    camera: Single<&Transform, (With<Camera3d>, Without<Actor>)>,
+    camera: Single<&Transform, (With<Camera3d>, Without<Enemy>)>,
     mut actors: Query<(
-        &Actor,
+        &Enemy,
         &mut Transform,
         &mut MeshMaterial3d<StandardMaterial>,
         &mut Visibility,
     )>,
     mut scenery: Query<
         (&Occluder, &Transform, &mut MeshMaterial3d<StandardMaterial>),
-        Without<Actor>,
+        Without<Enemy>,
     >,
 ) {
     // Fade props that intersect the sightline, regardless of orbit or zoom.
@@ -208,71 +291,47 @@ fn animate(
             material.0 = target.clone();
         }
     }
-    for (actor, mut pose, mut material, mut visibility) in &mut actors {
-        let (pos, facing, scale, hit, crouch) = match actor {
-            Actor::Player => {
-                player_effects(&mut lines, &game);
-                visibility.set_if_neq(if arm.length_squared() < 1.15 && game.hp > 0. {
-                    Visibility::Hidden
-                } else {
-                    Visibility::Inherited
-                });
-                let crouch = if game.hp <= 0. {
-                    0.72
-                } else if game.crouching {
-                    0.36
-                } else {
-                    game.dodge * 2.
-                };
-                (game.pos, game.facing, 1., game.hit, crouch)
-            }
-            Actor::Enemy(i) => {
-                let foe = &game.foes[*i];
-                visibility.set_if_neq(if foe.hp > 0. {
-                    Visibility::Inherited
-                } else {
-                    Visibility::Hidden
-                });
-                if foe.hp <= 0. {
-                    continue;
-                }
-                let right = camera.rotation * Vec3::X;
-                let center = at(foe.pos, 2.65 * foe.scale);
-                let depth = camera.forward().dot(center - camera.translation).max(0.);
-                let full = right * (depth * 0.12).min(1.6);
-                let left = center - full * 0.5;
-                let fill = full * (foe.hp / foe.max_hp);
-                for y in [-0.002, 0., 0.002] {
-                    let start = left + camera.rotation * Vec3::Y * (y * depth);
-                    lines.line(start, start + fill, rgb(0xff5752));
-                    lines.line(start + fill, start + full + right * 0.04, rgb(0x321e2a));
-                }
-                let mut crouch = 0.;
-                if foe.windup > 0. {
-                    let progress = 1. - foe.windup / book.enemies[&foe.key].windup;
-                    ring(&mut lines, foe.pos, foe.reach, rgb(0xff261a));
-                    ring(&mut lines, foe.pos, foe.reach * progress, rgb(0xff8757));
-                    crouch = 0.25 * progress;
-                }
-                (foe.pos, foe.facing, foe.scale, foe.hit, crouch)
-            }
-        };
-        let target = if hit > 0. { &art.flash } else { &art.lit };
+    for (Enemy(i), mut pose, mut material, mut visibility) in &mut actors {
+        let foe = &game.foes[*i];
+        visibility.set_if_neq(if foe.hp > 0. {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+        if foe.hp <= 0. {
+            continue;
+        }
+        let right = camera.rotation * Vec3::X;
+        let center = at(foe.pos, 2.65 * foe.scale);
+        let depth = camera.forward().dot(center - camera.translation).max(0.);
+        let full = right * (depth * 0.12).min(1.6);
+        let left = center - full * 0.5;
+        let fill = full * (foe.hp / foe.max_hp);
+        for y in [-0.002, 0., 0.002] {
+            let start = left + camera.rotation * Vec3::Y * (y * depth);
+            lines.line(start, start + fill, rgb(0xff5752));
+            lines.line(start + fill, start + full + right * 0.04, rgb(0x321e2a));
+        }
+        let mut crouch = 0.;
+        if foe.windup > 0. {
+            let progress = 1. - foe.windup / book.enemies[&foe.key].windup;
+            ring(&mut lines, foe.pos, foe.reach, rgb(0xff261a));
+            ring(&mut lines, foe.pos, foe.reach * progress, rgb(0xff8757));
+            crouch = 0.25 * progress;
+        }
+        let target = if foe.hit > 0. { &art.flash } else { &art.lit };
         if material.0 != *target {
             material.0 = target.clone();
         }
-        let moving = pos != pose.translation.xz();
-        let bob = if matches!(actor, Actor::Player) && game.height > 0. {
-            game.height
-        } else if moving {
-            (time.elapsed_secs() * 14.).sin().abs() * 0.09
+        let bob = if foe.pos != pose.translation.xz() {
+            (game.elapsed * 14.).sin().abs() * 0.09
         } else {
             0.
         };
         pose.set_if_neq(Transform {
-            translation: at(pos, bob),
-            rotation: Quat::from_rotation_y(facing.x.atan2(facing.y)),
-            scale: Vec3::new(1., 1. - crouch, 1.) * scale,
+            translation: at(foe.pos, bob),
+            rotation: Quat::from_rotation_y(foe.facing.x.atan2(foe.facing.y)),
+            scale: Vec3::new(1., 1. - crouch, 1.) * foe.scale,
         });
     }
 }

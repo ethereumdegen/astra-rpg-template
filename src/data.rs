@@ -16,6 +16,8 @@ pub struct Player {
     pub spell: String,
     pub consumable: String,
     pub charges: u32,
+    #[serde(default)]
+    pub supplies: BTreeMap<String, u32>,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +56,10 @@ pub enum Effect {
 pub struct Item {
     pub name: String,
     pub effect: Effect,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub icon: String,
 }
 
 #[derive(Deserialize)]
@@ -148,6 +154,11 @@ impl Book {
             Some(Effect::Heal(_))
         ) {
             return Err(format!("{}: expected healing item", p.consumable));
+        }
+        for (id, count) in &p.supplies {
+            if !self.items.contains_key(id) || *count == 0 || id == &p.consumable {
+                return Err(format!("Invalid starting supply: {id}"));
+            }
         }
         for (id, i) in &self.items {
             if let Effect::Heal(n) | Effect::Strength(n) = i.effect {

@@ -5,6 +5,7 @@ use crate::{
     game::{Game, Input},
     harness,
     map::{Kind, Map},
+    menu::{self, Menu},
 };
 use KeyCode::*;
 use bevy::{
@@ -31,15 +32,13 @@ fn axes(keys: &ButtonInput<KeyCode>, arrows: bool) -> Vec2 {
     }
 }
 
-#[derive(Default, Resource)]
-pub struct Paused(pub bool);
-
 pub fn play(app: &mut App) {
     app.init_resource::<Input>()
-        .init_resource::<Paused>()
         .add_systems(
             RunFixedMainLoop,
-            read.in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
+            (menu::keys, read)
+                .chain()
+                .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
         )
         .add_systems(FixedUpdate, step);
 }
@@ -56,30 +55,26 @@ fn read(
     time: Res<Time>,
     mut rig: ResMut<Rig>,
     mut input: ResMut<Input>,
-    mut paused: ResMut<Paused>,
-    mut exit: MessageWriter<AppExit>,
+    mut menu: ResMut<Menu>,
 ) {
-    if !window.focused && cursor.grab_mode == CursorGrabMode::Locked {
-        paused.0 = true;
-    } else if window.focused && keys.just_pressed(Escape) {
-        paused.0 = !paused.0;
+    if !window.focused && !menu.open() {
+        *menu = Menu::Pause;
     }
-    let active = window.focused && !paused.0;
+    let active = window.focused && !menu.open();
     let grabbing = cursor.grab_mode == CursorGrabMode::Locked;
-    if active != grabbing {
+    // A window backend can release the grab without restoring the pointer.
+    let mode = if active {
+        CursorGrabMode::Locked
+    } else {
+        CursorGrabMode::None
+    };
+    if cursor.grab_mode != mode || cursor.visible == active {
         cursor.visible = !active;
-        cursor.grab_mode = if active {
-            CursorGrabMode::Locked
-        } else {
-            CursorGrabMode::None
-        };
+        cursor.grab_mode = mode;
     }
     if !active {
         rig.focus = false;
         *input = default();
-        if keys.just_pressed(KeyQ) {
-            exit.write(AppExit::Success);
-        }
         return;
     }
     let arrows = axes(&keys, true);
@@ -108,9 +103,9 @@ fn step(
     mut game: ResMut<Game>,
     book: Res<Book>,
     map: Res<Map>,
-    paused: Res<Paused>,
+    menu: Res<Menu>,
 ) {
-    if !paused.0 {
+    if !menu.open() {
         game.tick(&map, &book, *input);
         input.clear_edges();
         input.attack = false;
@@ -128,7 +123,7 @@ fn turning_strafing_and_losing_focus_use_the_same_input_frame() {
         .init_resource::<AccumulatedMouseScroll>()
         .init_resource::<MouseScrollPixelsPerLine>()
         .init_resource::<Time>()
-        .init_resource::<Paused>()
+        .init_resource::<Menu>()
         .init_resource::<Input>()
         .insert_resource(Rig::new(Vec2::NEG_Y))
         .add_systems(Update, read);
@@ -156,7 +151,7 @@ fn turning_strafing_and_losing_focus_use_the_same_input_frame() {
     assert!(input.movement.abs_diff_eq(Vec2::Y, 0.001));
     app.world_mut().get_mut::<Window>(window).unwrap().focused = false;
     app.update();
-    assert!(app.world().resource::<Paused>().0);
+    assert_eq!(*app.world().resource::<Menu>(), Menu::Pause);
     assert_eq!(app.world().resource::<Input>().movement, Vec2::ZERO);
     assert_eq!(
         app.world().get::<CursorOptions>(window).unwrap().grab_mode,

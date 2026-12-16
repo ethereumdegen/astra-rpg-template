@@ -1,10 +1,13 @@
+mod panels;
+
 use crate::{
     Frame,
     data::Book,
     editor::Editor,
     game::{Game, Stage},
-    input::{Paused, Tools},
+    input::Tools,
     map::{Kind, Map},
+    menu::Menu,
 };
 use bevy::prelude::*;
 
@@ -24,8 +27,6 @@ enum Label {
     Count,
     Recharge,
     Notice,
-    Overlay,
-    Hint,
 }
 #[derive(Component)]
 enum Meter {
@@ -35,11 +36,18 @@ enum Meter {
 }
 #[derive(Component)]
 struct Veil;
+#[derive(Component)]
+struct PlayHud;
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, setup).add_systems(
         Update,
-        (resize, refresh.after(Frame).after(crate::camera::follow)),
+        (
+            resize,
+            refresh.after(Frame).after(crate::camera::follow),
+            panels::draw.after(Frame),
+            panels::highlight,
+        ),
     );
 }
 
@@ -125,271 +133,291 @@ fn setup(
         return;
     }
     let p = &book.player;
-    // Player portrait with two independent resource tracks.
     commands
-        .spawn(Node {
-            top: px(22),
-            left: px(24),
-            ..layer()
-        })
-        .with_children(|root| {
-            root.spawn((
-                Node {
-                    margin: UiRect::top(px(6)),
-                    padding: UiRect {
-                        left: px(75),
-                        right: px(16),
-                        top: px(7),
-                        bottom: px(9),
+        .spawn((
+            PlayHud,
+            Node {
+                width: percent(100),
+                height: percent(100),
+                ..layer()
+            },
+        ))
+        .with_children(|commands| {
+            // Player portrait with two independent resource tracks.
+            commands
+                .spawn(Node {
+                    top: px(22),
+                    left: px(24),
+                    ..layer()
+                })
+                .with_children(|root| {
+                    root.spawn((
+                        Node {
+                            margin: UiRect::top(px(6)),
+                            padding: UiRect {
+                                left: px(75),
+                                right: px(16),
+                                top: px(7),
+                                bottom: px(9),
+                            },
+                            ..column(4.)
+                        },
+                        fade(),
+                    ))
+                    .with_children(|frame| {
+                        frame.spawn(text("Wanderer", 20., GOLD));
+                        for (meter, label, h, tint) in [
+                            (
+                                Meter::Health,
+                                Label::Health,
+                                17,
+                                Color::srgb(0.86, 0.18, 0.18),
+                            ),
+                            (
+                                Meter::Stamina,
+                                Label::Stamina,
+                                13,
+                                Color::srgb(0.11, 0.68, 0.5),
+                            ),
+                        ] {
+                            frame
+                                .spawn((
+                                    Node {
+                                        width: px(210),
+                                        height: px(h),
+                                        border: UiRect::all(px(1)),
+                                        align_items: AlignItems::Center,
+                                        ..default()
+                                    },
+                                    plate(),
+                                ))
+                                .with_children(|track| {
+                                    track.spawn((
+                                        meter,
+                                        Node {
+                                            height: percent(100),
+                                            width: percent(100),
+                                            ..default()
+                                        },
+                                        BackgroundGradient::from(LinearGradient::to_bottom(vec![
+                                            ColorStop::auto(tint.lighter(0.15)),
+                                            ColorStop::auto(tint),
+                                            ColorStop::auto(tint.darker(0.12)),
+                                        ])),
+                                    ));
+                                    track.spawn((
+                                        label,
+                                        text("", 12., IVORY),
+                                        Node {
+                                            right: px(6),
+                                            ..layer()
+                                        },
+                                    ));
+                                });
+                        }
+                    });
+                    root.spawn((
+                        ImageNode::new(server.load("ui/wanderer.png")),
+                        Node {
+                            left: px(-6),
+                            top: px(4),
+                            position_type: PositionType::Absolute,
+                            ..square(80.)
+                        },
+                    ));
+                });
+
+            commands
+                .spawn(Node {
+                    top: px(18),
+                    ..centered()
+                })
+                .with_children(|root| {
+                    root.spawn((
+                        Node {
+                            padding: UiRect::axes(px(25), px(6)),
+                            align_items: AlignItems::Center,
+                            border: UiRect::bottom(px(1)),
+                            ..column(1.)
+                        },
+                        plate(),
+                    ))
+                    .with_children(|rose| {
+                        rose.spawn(text(&map.name, 20., IVORY));
+                        rose.spawn((Label::Heading, text("", 13., GOLD)));
+                    });
+                });
+            commands
+                .spawn((
+                    Node {
+                        top: px(28),
+                        right: px(24),
+                        width: px(286),
+                        padding: UiRect::axes(px(16), px(11)),
+                        border: UiRect::left(px(3)),
+                        position_type: PositionType::Absolute,
+                        ..column(4.)
                     },
-                    ..column(4.)
-                },
-                fade(),
-            ))
-            .with_children(|frame| {
-                frame.spawn(text("Wanderer", 20., GOLD));
-                for (meter, label, h, tint) in [
-                    (
-                        Meter::Health,
-                        Label::Health,
-                        17,
-                        Color::srgb(0.86, 0.18, 0.18),
-                    ),
-                    (
-                        Meter::Stamina,
-                        Label::Stamina,
-                        13,
-                        Color::srgb(0.11, 0.68, 0.5),
-                    ),
-                ] {
-                    frame
-                        .spawn((
+                    fade(),
+                    BorderColor::all(GOLD),
+                ))
+                .with_children(|tracker| {
+                    tracker.spawn((Label::Title, text("", 21., GOLD)));
+                    tracker.spawn((Label::Task, text("", 16., IVORY)));
+                });
+
+            // Only contextual information belongs near the reticle. Empty text has no panel.
+            commands
+                .spawn(Node {
+                    top: percent(50),
+                    height: px(0),
+                    ..centered()
+                })
+                .with_child((
+                    Node {
+                        border: UiRect::all(px(1)),
+                        border_radius: BorderRadius::MAX,
+                        ..square(6.)
+                    },
+                    BackgroundColor(IVORY),
+                    BorderColor::all(INK),
+                ));
+            for (label, top, bottom, size, tint) in [
+                (Label::Notice, percent(18), Val::Auto, 19., GOLD),
+                (Label::Prompt, Val::Auto, px(112), 18., IVORY),
+            ] {
+                commands
+                    .spawn(Node {
+                        top,
+                        bottom,
+                        ..centered()
+                    })
+                    .with_child((
+                        label,
+                        text("", size, tint),
+                        Node {
+                            padding: UiRect::axes(px(16), px(6)),
+                            border: UiRect::bottom(px(1)),
+                            ..default()
+                        },
+                        plate(),
+                    ));
+            }
+            commands
+                .spawn(Node {
+                    bottom: px(20),
+                    column_gap: px(8),
+                    ..centered()
+                })
+                .with_children(|belt| {
+                    for (icon, key, name) in [
+                        ("strike", "LMB", "Strike"),
+                        ("pulse", "1", book.spells[&p.spell].name.as_str()),
+                        ("step", "ALT", "Dodge"),
+                        ("tea", "R", book.items[&p.consumable].name.as_str()),
+                    ] {
+                        belt.spawn((
                             Node {
-                                width: px(210),
-                                height: px(h),
-                                border: UiRect::all(px(1)),
                                 align_items: AlignItems::Center,
-                                ..default()
+                                padding: UiRect::all(px(4)),
+                                min_width: px(68),
+                                border: UiRect::all(px(1)),
+                                ..column(3.)
                             },
                             plate(),
                         ))
-                        .with_children(|track| {
-                            track.spawn((
-                                meter,
-                                Node {
-                                    height: percent(100),
-                                    width: percent(100),
-                                    ..default()
-                                },
-                                BackgroundGradient::from(LinearGradient::to_bottom(vec![
-                                    ColorStop::auto(tint.lighter(0.15)),
-                                    ColorStop::auto(tint),
-                                    ColorStop::auto(tint.darker(0.12)),
-                                ])),
-                            ));
-                            track.spawn((
-                                label,
-                                text("", 12., IVORY),
-                                Node {
-                                    right: px(6),
-                                    ..layer()
-                                },
-                            ));
+                        .with_children(|slot| {
+                            slot.spawn((
+                                ImageNode::new(server.load(format!("ui/{icon}.png"))),
+                                square(52.),
+                            ))
+                            .with_children(|art| {
+                                if icon == "pulse" {
+                                    art.spawn((
+                                        Meter::Spell,
+                                        Node {
+                                            width: percent(100),
+                                            bottom: px(0),
+                                            ..layer()
+                                        },
+                                        BackgroundColor(INK.with_alpha(0.74)),
+                                    ));
+                                    art.spawn((
+                                        Label::Recharge,
+                                        text("", 17., IVORY),
+                                        Node {
+                                            top: px(13),
+                                            ..centered()
+                                        },
+                                        TextLayout::justify(Justify::Center),
+                                    ));
+                                }
+                                if icon == "tea" {
+                                    art.spawn((
+                                        Label::Count,
+                                        text("", 15., GOLD),
+                                        Node {
+                                            right: px(3),
+                                            bottom: px(2),
+                                            ..layer()
+                                        },
+                                    ));
+                                }
+                                art.spawn((
+                                    text(key, 12., IVORY),
+                                    Node {
+                                        top: px(-5),
+                                        left: px(-6),
+                                        padding: UiRect::axes(px(4), px(1)),
+                                        border: UiRect::all(px(1)),
+                                        ..layer()
+                                    },
+                                    plate(),
+                                ));
+                            });
+                            slot.spawn(text(name, 13., IVORY));
                         });
-                }
-            });
-            root.spawn((
-                ImageNode::new(server.load("ui/wanderer.png")),
+                    }
+                });
+            commands.spawn((
+                text("C   /   I     Character & inventory", 13., IVORY),
                 Node {
-                    left: px(-6),
-                    top: px(4),
-                    position_type: PositionType::Absolute,
-                    ..square(80.)
+                    right: px(24),
+                    bottom: px(22),
+                    padding: UiRect::axes(px(11), px(6)),
+                    ..layer()
                 },
+                fade(),
             ));
-        });
-
-    commands
-        .spawn(Node {
-            top: px(18),
-            ..centered()
-        })
-        .with_children(|root| {
-            root.spawn((
-                Node {
-                    padding: UiRect::axes(px(25), px(6)),
-                    align_items: AlignItems::Center,
-                    border: UiRect::bottom(px(1)),
-                    ..column(1.)
-                },
-                plate(),
-            ))
-            .with_children(|rose| {
-                rose.spawn(text(&map.name, 20., IVORY));
-                rose.spawn((Label::Heading, text("", 13., GOLD)));
-            });
-        });
-    commands
-        .spawn((
-            Node {
-                top: px(28),
-                right: px(24),
-                width: px(286),
-                padding: UiRect::axes(px(16), px(11)),
-                border: UiRect::left(px(3)),
-                position_type: PositionType::Absolute,
-                ..column(4.)
-            },
-            fade(),
-            BorderColor::all(GOLD),
-        ))
-        .with_children(|tracker| {
-            tracker.spawn((Label::Title, text("", 21., GOLD)));
-            tracker.spawn((Label::Task, text("", 16., IVORY)));
-        });
-
-    // Only contextual information belongs near the reticle. Empty text has no panel.
-    commands
-        .spawn(Node {
-            top: percent(50),
-            height: px(0),
-            ..centered()
-        })
-        .with_child((
-            Node {
-                border: UiRect::all(px(1)),
-                border_radius: BorderRadius::MAX,
-                ..square(6.)
-            },
-            BackgroundColor(IVORY),
-            BorderColor::all(INK),
-        ));
-    for (label, top, bottom, size, tint) in [
-        (Label::Notice, percent(18), Val::Auto, 19., GOLD),
-        (Label::Prompt, Val::Auto, px(112), 18., IVORY),
-    ] {
-        commands
-            .spawn(Node {
-                top,
-                bottom,
-                ..centered()
-            })
-            .with_child((
-                label,
-                text("", size, tint),
-                Node {
-                    padding: UiRect::axes(px(16), px(6)),
-                    border: UiRect::bottom(px(1)),
-                    ..default()
-                },
-                plate(),
-            ));
-    }
-    commands
-        .spawn(Node {
-            bottom: px(20),
-            column_gap: px(8),
-            ..centered()
-        })
-        .with_children(|belt| {
-            for (icon, key, name) in [
-                ("strike", "LMB", "Strike"),
-                ("pulse", "1", book.spells[&p.spell].name.as_str()),
-                ("step", "ALT", "Dodge"),
-                ("tea", "R", book.items[&p.consumable].name.as_str()),
-            ] {
-                belt.spawn((
+            commands
+                .spawn((
+                    Veil,
+                    Visibility::Hidden,
                     Node {
-                        align_items: AlignItems::Center,
-                        padding: UiRect::all(px(4)),
-                        min_width: px(68),
-                        border: UiRect::all(px(1)),
-                        ..column(3.)
+                        height: percent(100),
+                        flex_direction: FlexDirection::Column,
+                        ..centered()
                     },
-                    plate(),
+                    BackgroundColor(Color::srgba(0.01, 0.02, 0.04, 0.7)),
                 ))
-                .with_children(|slot| {
-                    slot.spawn((
-                        ImageNode::new(server.load(format!("ui/{icon}.png"))),
-                        square(52.),
+                .with_children(|veil| {
+                    veil.spawn((
+                        Node {
+                            align_items: AlignItems::Center,
+                            border: UiRect::axes(px(0), px(2)),
+                            padding: UiRect::axes(px(46), px(24)),
+                            ..column(16.)
+                        },
+                        plate(),
                     ))
-                    .with_children(|art| {
-                        if icon == "pulse" {
-                            art.spawn((
-                                Meter::Spell,
-                                Node {
-                                    width: percent(100),
-                                    bottom: px(0),
-                                    ..layer()
-                                },
-                                BackgroundColor(INK.with_alpha(0.74)),
-                            ));
-                            art.spawn((
-                                Label::Recharge,
-                                text("", 17., IVORY),
-                                Node {
-                                    top: px(13),
-                                    ..centered()
-                                },
-                                TextLayout::justify(Justify::Center),
-                            ));
-                        }
-                        if icon == "tea" {
-                            art.spawn((
-                                Label::Count,
-                                text("", 15., GOLD),
-                                Node {
-                                    right: px(3),
-                                    bottom: px(2),
-                                    ..layer()
-                                },
-                            ));
-                        }
-                        art.spawn((
-                            text(key, 12., IVORY),
-                            Node {
-                                top: px(-5),
-                                left: px(-6),
-                                padding: UiRect::axes(px(4), px(1)),
-                                border: UiRect::all(px(1)),
-                                ..layer()
-                            },
-                            plate(),
+                    .with_children(|card| {
+                        card.spawn(text("You fell", 42., GOLD));
+                        card.spawn((
+                            text("[ E ]    Return to your checkpoint", 17., IVORY),
+                            TextLayout::justify(Justify::Center),
                         ));
                     });
-                    slot.spawn(text(name, 13., IVORY));
                 });
-            }
-        });
-    commands
-        .spawn((
-            Veil,
-            Visibility::Hidden,
-            Node {
-                height: percent(100),
-                flex_direction: FlexDirection::Column,
-                ..centered()
-            },
-            BackgroundColor(Color::srgba(0.01, 0.02, 0.04, 0.7)),
-        ))
-        .with_children(|veil| {
-            veil.spawn((
-                Node {
-                    align_items: AlignItems::Center,
-                    border: UiRect::axes(px(0), px(2)),
-                    padding: UiRect::axes(px(46), px(24)),
-                    ..column(16.)
-                },
-                plate(),
-            ))
-            .with_children(|card| {
-                card.spawn((Label::Overlay, text("", 42., GOLD)));
-                card.spawn((
-                    Label::Hint,
-                    text("", 17., IVORY),
-                    TextLayout::justify(Justify::Center),
-                ));
-            });
         });
 }
 
@@ -520,8 +548,6 @@ fn editor_text(label: &Label, e: &Editor, t: &Tools, map: &Map) -> String {
     }
 }
 
-const CONTROLS: &str = "Mouse  Look      Wheel  Zoom      Middle  Free look      Right  Focus\n\nWASD  Move      Shift  Sprint      Ctrl  Crouch      Space  Jump      Alt  Dodge\n\nLeft / J  Strike      1 / K  Cast      R  Heal      E  Interact\n\nEsc  Resume                          Q  Quit";
-
 #[allow(clippy::too_many_arguments)]
 fn refresh(
     game: Res<Game>,
@@ -529,7 +555,7 @@ fn refresh(
     map: Res<Map>,
     editor: Option<Res<Editor>>,
     tools: Option<Res<Tools>>,
-    paused: Option<Res<Paused>>,
+    menu: Res<Menu>,
     camera: Single<&Transform, With<Camera3d>>,
     mut labels: Query<(&Label, &mut Text, &mut Node)>,
     mut meters: Query<(&Meter, &mut Node), Without<Label>>,
@@ -546,6 +572,9 @@ fn refresh(
                 }
             }
         }
+        return;
+    }
+    if menu.open() {
         return;
     }
     let p = &book.player;
@@ -566,20 +595,14 @@ fn refresh(
             *dimension = size;
         }
     }
-    let paused_now = paused.as_ref().is_some_and(|p| p.0);
-    let dead = game.hp <= 0.;
-    let show = paused_now || dead;
     if let Ok(mut panel) = veil.single_mut() {
-        panel.set_if_neq(if show {
+        panel.set_if_neq(if game.hp <= 0. {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         });
     }
-    if !map.is_changed()
-        && !paused.as_ref().is_some_and(|p| p.is_changed())
-        && time.elapsed_secs() - *last < 0.06
-    {
+    if !map.is_changed() && !menu.is_changed() && time.elapsed_secs() - *last < 0.06 {
         return;
     }
     *last = time.elapsed_secs();
@@ -599,14 +622,6 @@ fn refresh(
             Label::Recharge => String::new(),
             Label::Prompt => prompt(&game, &map, &book),
             Label::Notice => game.notice.clone(),
-            Label::Overlay | Label::Hint if !show => continue,
-            Label::Overlay => if paused_now { "Paused" } else { "You fell" }.into(),
-            Label::Hint => if paused_now {
-                CONTROLS
-            } else {
-                "[ E ]    Return to your checkpoint"
-            }
-            .into(),
         };
         let display = if next.is_empty() {
             Display::None

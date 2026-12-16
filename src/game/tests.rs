@@ -47,6 +47,33 @@ fn loot_before_acceptance_is_valid_but_reward_is_not_repeatable() {
     assert_eq!(g.journal["delivery"], Stage::Done);
     assert_eq!(g.count("bell"), 0);
     assert_eq!(g.count("sash"), 1);
+    assert_eq!(g.damage(&book), book.player.melee_damage + 12.);
+    g.use_item(&book, "wrap").unwrap();
+    assert_eq!(g.damage(&book), book.player.melee_damage + 4.);
+    g.use_item(&book, "wrap").unwrap();
+    assert_eq!(g.damage(&book), book.player.melee_damage);
+}
+
+#[test]
+fn pack_and_hotkey_share_healing_and_cannot_spend_empty_stacks() {
+    let (map, book, mut g) = sample();
+    assert!(g.use_item(&book, "tea").is_err());
+    assert!(g.use_item(&book, "sash").is_err());
+    g.hp = 1.;
+    g.use_item(&book, "tea").unwrap();
+    assert_eq!(g.hp, 46.);
+    g.tick(
+        &map,
+        &book,
+        Input {
+            heal: true,
+            ..default()
+        },
+    );
+    assert_eq!(g.hp, 91.);
+    assert!(g.use_item(&book, "tea").is_err());
+    assert!(!g.carried().any(|(id, _)| id == "tea"));
+    assert_eq!(g.hp, 91.);
 }
 
 #[test]

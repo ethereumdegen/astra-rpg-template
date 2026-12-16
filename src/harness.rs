@@ -5,6 +5,7 @@ use crate::{
     editor::Editor,
     game::{Game, Input},
     map::Map,
+    menu::{Action, Menu},
 };
 use bevy::{
     prelude::*,
@@ -22,6 +23,7 @@ use std::{
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     State,
+    Menu(Action),
     Editor(Value),
     Step {
         ticks: u32,
@@ -80,6 +82,7 @@ fn execute(
             Ok(json!(game))
         }
         Request::Look { .. } => Err("Camera control requires --live gameplay".into()),
+        Request::Menu(_) => Err("Menu control requires --live gameplay".into()),
         Request::Shot(_) | Request::Wait(_) => {
             Err("Captures and frame waits require --live DIR".into())
         }
@@ -147,6 +150,7 @@ pub fn install(app: &mut App, directory: PathBuf) -> Result<(), String> {
 fn drive(
     mut pipe: ResMut<Pipe>,
     mut rig: ResMut<Rig>,
+    mut menu: ResMut<Menu>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
     mut map: ResMut<Map>,
@@ -176,6 +180,16 @@ fn drive(
     match parse(&line) {
         Ok(Request::Wait(n)) if (1..=3600).contains(&n) => pipe.wait = n,
         Ok(Request::Wait(_)) => reply(Err("Expected 1..3600 frames".into())),
+        Ok(Request::Menu(action)) if editor.is_none() => {
+            reply(
+                menu.apply(action, &mut game, &book, &mut exit)
+                    .map(|()| json!(*menu))
+                    .map_err(String::from),
+            );
+        }
+        Ok(Request::Step { .. } | Request::Look { .. }) if menu.open() => {
+            reply(Err("Resume gameplay first".into()));
+        }
         Ok(Request::Look {
             motion,
             wheel,

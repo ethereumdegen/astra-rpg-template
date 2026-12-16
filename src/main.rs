@@ -6,6 +6,7 @@ mod harness;
 mod hud;
 mod input;
 mod map;
+mod menu;
 mod view;
 
 use bevy::prelude::*;
@@ -29,7 +30,8 @@ const HELP: &str = r#"astra-rpg-template [--editor] [--map FILE] [--check | --he
 Play: mouse look, wheel zoom to first person, hold middle to look around,
 RMB focus. W/S forward/back, A/D strafe, left/right arrows turn. Shift sprint,
 Ctrl crouch, Space jump, Alt dodge. LMB/J strike, 1/K cast, R heal, E interact.
-Esc pauses and releases the mouse. Progress lasts one run.
+C / I opens character and inventory; click a stack or use arrows, Enter to
+equip, remove or drink. Esc pauses or resumes. Progress lasts one run.
 Editor: WASD pan, wheel zoom, click at base to select, F focus, Tab clear,
 [ ] brush, P place, RMB move, arrows nudge, Q/E rotate, -/+ scale, Del delete,
 C collision, Ctrl+Z/Y undo/redo, Ctrl+S save. Esc exits. Start can be moved.
@@ -49,6 +51,8 @@ attack/cast/sprint/crouch hold, jump/dodge/heal/interact trigger once.
 Live play: {"look":{"motion":[150,-40],"wheel":1,"focus":false}} uses mouse
 deltas and wheel steps; step movement and aim remain world-space directions.
 Live only: {"wait":45} warms up rendering, {"shot":"before"} writes before.png.
+Live menus: {"menu":"pause"}, {"menu":"inventory"}, {"menu":{"select":1}},
+{"menu":"use"}, {"menu":"resume"}. Menus suspend stepping and camera input.
 
 Wrap editor commands as {"editor":COMMAND}. Coordinates [x,z] in metres; north -Z.
   "catalogue"   {"find":"gate"}    {"focus":"gate"}   {"select":"gate"}
@@ -141,6 +145,7 @@ fn main() -> Result<(), String> {
     app.insert_resource(map)
         .insert_resource(book)
         .insert_resource(game)
+        .init_resource::<menu::Menu>()
         .insert_resource(Time::<Fixed>::from_hz(game::HZ))
         .add_plugins((camera::plugin, view::plugin, hud::plugin));
     if let Some(editor) = editor {
